@@ -8,9 +8,11 @@ A minimal desktop downloader for CachyOS/Arch, Debian/Ubuntu, and Windows. Choos
 
 - MP3, M4A, AAC, WAV, FLAC, OPUS, MP4, MKV, and WEBM output types
 - Single-video and playlist queueing, with up to five concurrent downloads
+- Adding items only queues them; downloads begin when **İndirmeye başla** is pressed
 - Sortable source-format and queue lists
-- Retry failed items, retry selected items using another output type, and remove completed items
-- Error details shown in a hover popup
+- Retry failed items from the queue panel or context menu
+- Remove selected items with the context menu or Delete key; clear the whole queue with **Kuyruğu temizle**
+- Queue errors are shown inline without a popup
 
 ## Install
 
@@ -49,4 +51,4 @@ Use this app only for content you own or are authorized to download. It does not
 
 ## License
 
-No project license has been selected yet. Ask the repository owner before redistributing or reusing this code.
+See [LICENSE](LICENSE).

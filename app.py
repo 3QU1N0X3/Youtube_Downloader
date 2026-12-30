@@ -63,9 +63,6 @@ class DownloaderApp:
         self.sort_reverse = False
         self.queue_sort_column: str | None = None
         self.queue_sort_reverse = False
-        self.error_window: tk.Toplevel | None = None
-        self.error_window_item: str | None = None
-        self.error_hide_after: str | None = None
         self._build()
         self.url.trace_add("write", self._url_changed)
         self._poll()
@@ -103,10 +100,9 @@ class DownloaderApp:
         self.queue_table.configure(yscrollcommand=qscroll.set)
         self.queue_table.grid(row=0, column=0, sticky="nsew")
         qscroll.grid(row=0, column=1, sticky="ns")
-        self.queue_table.bind("<Motion>", self._queue_hover)
-        self.queue_table.bind("<Leave>", self._schedule_error_hide)
         self.queue_table.bind("<Double-1>", self._queue_double_click)
         self.queue_table.bind("<Button-3>", self._show_queue_menu)
+        self.queue_table.bind("<Delete>", self._delete_selected_key)
         self.queue_menu = tk.Menu(self.root, tearoff=False)
         self.queue_menu.add_command(label="Yeniden dene", command=self._retry_selected)
         retry_menu = tk.Menu(self.queue_menu, tearoff=False)
@@ -115,6 +111,19 @@ class DownloaderApp:
         self.queue_menu.add_cascade(label="Farklı format ile yeniden dene", menu=retry_menu)
         self.queue_menu.add_separator()
         self.queue_menu.add_command(label="Tamamlananları kaldır", command=self._remove_completed)
+        self.queue_menu.add_command(label="Hata verenleri tekrar dene", command=self._retry_failed_jobs)
+        self.queue_menu.add_separator()
+        self.queue_menu.add_command(label="Seçilenleri kaldır", command=self._remove_selected)
+
+        queue_actions = ttk.Frame(self.queue_panel)
+        queue_actions.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        queue_actions.columnconfigure(0, weight=1)
+        self.start_button = ttk.Button(queue_actions, text="İndirmeye başla", command=self._start_downloads)
+        self.start_button.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        self.retry_failed_button = ttk.Button(queue_actions, text="Hata verenleri tekrar dene", command=self._retry_failed_jobs)
+        self.retry_failed_button.grid(row=1, column=0, sticky="ew", pady=2)
+        self.clear_queue_button = ttk.Button(queue_actions, text="Kuyruğu temizle", command=self._clear_queue)
+        self.clear_queue_button.grid(row=2, column=0, sticky="ew", pady=(4, 0))
 
         main = ttk.Frame(body, padding=(8, 0, 12, 10))
         main.grid(row=0, column=1, sticky="nsew")
@@ -200,6 +209,15 @@ class DownloaderApp:
         running = sum(job["state"] == "İndiriliyor" for job in self.jobs)
         waiting = sum(job["state"] == "Bekliyor" for job in self.jobs)
         self.queue_toggle.configure(text=f"☰ Kuyruk ({running} aktif, {waiting} bekliyor)")
+        self._update_queue_controls()
+
+    def _update_queue_controls(self) -> None:
+        has_waiting = any(job["state"] == "Bekliyor" for job in self.jobs)
+        has_failed = any(job["state"] == "Hata" for job in self.jobs)
+        has_jobs = bool(self.jobs)
+        self.start_button.configure(state="normal" if has_waiting else "disabled")
+        self.retry_failed_button.configure(state="normal" if has_failed else "disabled")
+        self.clear_queue_button.configure(state="normal" if has_jobs else "disabled")
 
     def _choose_folder(self) -> None:
         path = filedialog.askdirectory(initialdir=self.folder.get())
@@ -403,13 +421,14 @@ class DownloaderApp:
                 "progress": 0,
                 "speed": "",
                 "error": "",
+                "start_requested": False,
+                "cancel_event": threading.Event(),
             })
         self._refresh_queue()
         self.queue_visible = True
         self.queue_panel.grid()
         self._update_queue_button()
         self.status.set(f"{len(sources)} video kuyruğa eklendi. Eşzamanlı indirme sınırı {MAX_CONCURRENT_DOWNLOADS}.")
-        self._schedule_jobs()
 
     def _resolve_for_queue(self, url: str, folder: str, format_id: str, streams: str, output_type: str) -> None:
         try:
@@ -466,36 +485,6 @@ class DownloaderApp:
         if focused and self.queue_table.exists(focused):
             self.queue_table.focus(focused)
 
-    def _queue_hover(self, event) -> None:
-        self._cancel_error_hide()
-        item_id = self.queue_table.identify_row(event.y)
-        job = next((item for item in self.jobs if item["id"] == item_id), None)
-        if job and job["error"]:
-            self._show_error_details(item_id, job["error"], event.x_root, event.y_root)
-        elif self.error_window is not None:
-            self._hide_error_details()
-
-    def _schedule_error_hide(self, _event=None) -> None:
-        self._cancel_error_hide()
-        if self.error_window is not None:
-            self.error_hide_after = self.root.after(180, self._hide_error_if_outside)
-
-    def _hide_error_if_outside(self) -> None:
-        self.error_hide_after = None
-        if self.error_window is None or not self.error_window.winfo_exists():
-            return
-        widget = self.root.winfo_containing(self.root.winfo_pointerx(), self.root.winfo_pointery())
-        while widget is not None:
-            if widget is self.error_window:
-                return
-            widget = getattr(widget, "master", None)
-        self._hide_error_details()
-
-    def _cancel_error_hide(self, _event=None) -> None:
-        if self.error_hide_after is not None:
-            self.root.after_cancel(self.error_hide_after)
-            self.error_hide_after = None
-
     def _sort_queue(self, column: str) -> None:
         if self.queue_sort_column == column:
             self.queue_sort_reverse = not self.queue_sort_reverse
@@ -503,54 +492,6 @@ class DownloaderApp:
             self.queue_sort_column = column
             self.queue_sort_reverse = False
         self._refresh_queue()
-
-    def _show_error_details(self, item_id: str, error: str, x: int, y: int) -> None:
-        if self.error_window is not None and self.error_window.winfo_exists():
-            if self.error_window_item == item_id:
-                return
-            for child in self.error_window.winfo_children():
-                if isinstance(child, ttk.Frame):
-                    for widget in child.winfo_children():
-                        if isinstance(widget, tk.Text):
-                            widget.configure(state="normal")
-                            widget.delete("1.0", "end")
-                            widget.insert("1.0", error)
-                            widget.configure(state="disabled")
-            self.error_window.title("Tam hata açıklaması")
-            self.error_window_item = item_id
-            return
-
-        win = tk.Toplevel(self.root)
-        self.error_window = win
-        self.error_window_item = item_id
-        win.overrideredirect(True)
-        win.attributes("-topmost", True)
-        screen_w = win.winfo_screenwidth()
-        screen_h = win.winfo_screenheight()
-        width = min(780, max(520, screen_w - 40))
-        height = min(520, max(300, screen_h - 60))
-        pos_x = min(x + 16, max(0, screen_w - width - 10))
-        pos_y = min(y + 16, max(0, screen_h - height - 10))
-        win.geometry(f"{width}x{height}+{pos_x}+{pos_y}")
-        panel = ttk.Frame(win, padding=8)
-        panel.pack(fill="both", expand=True)
-        title_row = ttk.Frame(panel)
-        title_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
-        title_row.columnconfigure(0, weight=1)
-        ttk.Label(title_row, text="Hata açıklaması", font=("TkDefaultFont", 10, "bold")).grid(row=0, column=0, sticky="w")
-        ttk.Button(title_row, text="×", width=3, command=self._hide_error_details).grid(row=0, column=1, sticky="e")
-        panel.rowconfigure(1, weight=1)
-        panel.columnconfigure(0, weight=1)
-        text = tk.Text(panel, wrap="word", height=12)
-        scrollbar = ttk.Scrollbar(panel, orient="vertical", command=text.yview)
-        text.configure(yscrollcommand=scrollbar.set)
-        text.insert("1.0", error)
-        text.configure(state="disabled")
-        text.grid(row=1, column=0, sticky="nsew")
-        scrollbar.grid(row=1, column=1, sticky="ns")
-        for widget in (win, panel, title_row, text, scrollbar):
-            widget.bind("<Leave>", self._schedule_error_hide, add="+")
-            widget.bind("<Enter>", self._cancel_error_hide, add="+")
 
     def _show_queue_menu(self, event) -> None:
         item_id = self.queue_table.identify_row(event.y)
@@ -562,9 +503,12 @@ class DownloaderApp:
         can_retry = any(job["state"] == "Hata" for job in selected_jobs)
         can_change_format = any(job["state"] in ("Hata", "Bekliyor") for job in selected_jobs)
         completed = any(item["state"] == "Tamamlandı" for item in self.jobs)
+        failed = any(item["state"] == "Hata" for item in self.jobs)
         self.queue_menu.entryconfigure("Yeniden dene", state="normal" if can_retry else "disabled")
         self.queue_menu.entryconfigure("Farklı format ile yeniden dene", state="normal" if can_change_format else "disabled")
         self.queue_menu.entryconfigure("Tamamlananları kaldır", state="normal" if completed else "disabled")
+        self.queue_menu.entryconfigure("Hata verenleri tekrar dene", state="normal" if failed else "disabled")
+        self.queue_menu.entryconfigure("Seçilenleri kaldır", state="normal" if selected_jobs else "disabled")
         try:
             self.queue_menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -592,23 +536,66 @@ class DownloaderApp:
             job["error"] = ""
             job["progress"] = 0
             job["speed"] = ""
-        self._hide_error_details()
+            job["start_requested"] = True
+            job["cancel_event"] = threading.Event()
         self._schedule_jobs()
+
+    def _start_downloads(self) -> None:
+        waiting = [job for job in self.jobs if job["state"] == "Bekliyor"]
+        if not waiting:
+            return
+        for job in waiting:
+            job["start_requested"] = True
+        self.status.set("Kuyruktaki işler başlatıldı.")
+        self._schedule_jobs()
+
+    def _retry_failed_jobs(self) -> None:
+        failed = [job for job in self.jobs if job["state"] == "Hata"]
+        for job in failed:
+            job["state"] = "Bekliyor"
+            job["error"] = ""
+            job["progress"] = 0
+            job["speed"] = ""
+            job["start_requested"] = True
+            job["cancel_event"] = threading.Event()
+        if failed:
+            self.status.set(f"{len(failed)} hatalı iş yeniden deneniyor.")
+            self._schedule_jobs()
+
+    def _delete_selected_key(self, _event=None):
+        self._remove_selected()
+        return "break"
+
+    def _remove_selected(self) -> None:
+        selected = set(self.queue_table.selection())
+        if not selected:
+            return
+        for job in self.jobs:
+            if job["id"] in selected and job["state"] == "İndiriliyor":
+                job["cancel_event"].set()
+        removed = len([job for job in self.jobs if job["id"] in selected])
+        self.jobs = [job for job in self.jobs if job["id"] not in selected]
+        self.status.set(f"{removed} seçili iş kuyruktan kaldırıldı.")
+        self._refresh_queue()
+        self._update_queue_button()
+        self._schedule_jobs()
+
+    def _clear_queue(self) -> None:
+        if not self.jobs:
+            return
+        for job in self.jobs:
+            if job["state"] == "İndiriliyor":
+                job["cancel_event"].set()
+        removed = len(self.jobs)
+        self.jobs.clear()
+        self.status.set(f"Kuyruk temizlendi. {removed} iş kaldırıldı.")
+        self._refresh_queue()
+        self._update_queue_button()
 
     def _remove_completed(self) -> None:
         self.jobs = [job for job in self.jobs if job["state"] != "Tamamlandı"]
         self._refresh_queue()
         self._update_queue_button()
-
-    def _hide_error_details(self) -> None:
-        self._cancel_error_hide()
-        if self.error_window is not None:
-            try:
-                self.error_window.destroy()
-            except tk.TclError:
-                pass
-        self.error_window = None
-        self.error_window_item = None
 
     def _queue_double_click(self, event) -> None:
         item_id = self.queue_table.identify_row(event.y)
@@ -619,7 +606,8 @@ class DownloaderApp:
         job["error"] = ""
         job["progress"] = 0
         job["speed"] = ""
-        self._hide_error_details()
+        job["start_requested"] = True
+        job["cancel_event"] = threading.Event()
         self._schedule_jobs()
 
     def _schedule_jobs(self) -> None:
@@ -627,7 +615,7 @@ class DownloaderApp:
         for job in self.jobs:
             if running >= MAX_CONCURRENT_DOWNLOADS:
                 break
-            if job["state"] != "Bekliyor":
+            if job["state"] != "Bekliyor" or not job.get("start_requested", False):
                 continue
             job["state"] = "İndiriliyor"
             running += 1
@@ -637,6 +625,8 @@ class DownloaderApp:
 
     def _download_job(self, job: dict) -> None:
         def hook(data: dict) -> None:
+            if job["cancel_event"].is_set():
+                raise yt_dlp.utils.DownloadCancelled("İndirme kullanıcı tarafından iptal edildi.")
             if data.get("status") == "downloading":
                 total = data.get("total_bytes") or data.get("total_bytes_estimate")
                 percent = float(data.get("downloaded_bytes", 0)) * 100 / total if total else job["progress"]
@@ -675,6 +665,8 @@ class DownloaderApp:
         try:
             with yt_dlp.YoutubeDL(options) as downloader:
                 downloader.download([job["url"]])
+            if job["cancel_event"].is_set():
+                return
             self.events.put(("job_done", job["id"]))
         except Exception as exc:
             self.events.put(("job_error", (job["id"], str(exc))))
@@ -693,8 +685,7 @@ class DownloaderApp:
                     self.status.set(f"{result['label']} bulundu. Kaynak format tablosu isteğe bağlıdır.")
                 elif kind == "error":
                     self._set_busy(False)
-                    self.status.set("Bağlantı işlenemedi.")
-                    messagebox.showerror("İşlem hatası", f"{value}\n\n{RETRY_HINT}")
+                    self.status.set(f"Bağlantı işlenemedi: {value} {RETRY_HINT}")
                 elif kind == "enqueue_resolved":
                     sources, folder, format_id, streams, output_type = value
                     self._append_jobs(sources, Path(folder), format_id, streams, output_type)

@@ -8,9 +8,11 @@ CachyOS/Arch, Debian/Ubuntu ve Windows için minimal masaüstü indiricisi. Bir 
 
 - MP3, M4A, AAC, WAV, FLAC, OPUS, MP4, MKV ve WEBM çıktı türleri
 - Tek video ve oynatma listesi kuyruğu; aynı anda en fazla beş indirme
+- Öğeler yalnızca kuyruğa eklenir; indirmeler **İndirmeye başla** düğmesiyle başlar
 - Sıralanabilir kaynak format ve kuyruk listeleri
-- Hatalı işleri yeniden deneme, seçili işleri farklı çıktı türüyle yeniden deneme ve tamamlananları kaldırma
-- Hata ayrıntılarını fare üzerine gelince açılan popup’ta gösterme
+- Kuyruk panelinden veya sağ tık menüsünden hata veren işleri yeniden deneme
+- Sağ tık menüsü ya da Delete tuşuyla seçili işleri kaldırma; **Kuyruğu temizle** ile tüm kuyruğu boşaltma
+- Hata ayrıntıları açılır pencere olmadan listede gösterilir
 
 ## Kurulum
 
@@ -49,4 +51,4 @@ Uygulamayı yalnızca sahibi olduğunuz veya indirme izniniz bulunan içeriklerd
 
 ## Lisans
 
-Proje lisansı henüz seçilmedi. Kodu yeniden dağıtmadan veya kullanmadan önce depo sahibine danışın.
+[LICENSE](LICENSE) dosyasına bakın.
